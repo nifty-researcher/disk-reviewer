@@ -1,0 +1,31 @@
+{
+	"version": "0.2.0",
+	"configurations": [
+		{
+			"name": "Backend: FastAPI (uvicorn)",
+			"type": "debugpy",
+			"request": "launch",
+			"python": "C:\\Users\\miran\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe",
+			"module": "uvicorn",
+			"args": ["main:app", "--reload", "--port", "8000"],
+			"cwd": "${workspaceFolder}/backend",
+			"env": {
+				"PYTHONPATH": "${workspaceFolder}/backend"
+			},
+			"console": "integratedTerminal",
+			"jinja": true
+		},
+		{
+			"name": "Backend: main.py (direct)",
+			"type": "debugpy",
+			"request": "launch",
+			"python": "C:\\Users\\miran\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe",
+			"program": "${workspaceFolder}/backend/main.py",
+			"cwd": "${workspaceFolder}/backend",
+			"env": {
+				"PYTHONPATH": "${workspaceFolder}/backend"
+			},
+			"console": "integratedTerminal"
+		}
+	]
+}

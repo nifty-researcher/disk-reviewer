@@ -54,6 +54,16 @@ npm run dev
    - **Large Files** — see what's consuming the most space
    - **Path Analysis** — Python installations and folders found in multiple places
 
+## Screenshots
+
+| Overview                       | Set File Size                       |
+| ------------------------------ | ----------------------------------- |
+| ![Overview](screenshots/1.png) | ![Set File Size](screenshots/2.png) |
+
+| File Scanner                        | File Processor                       |
+| ----------------------------------- | ------------------------------------ |
+| ![File Scanner ](screenshots/3.png) | ![File Processor](screenshots/4.png) |
+
 ## Project Structure
 
 ```

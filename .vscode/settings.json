@@ -1,3 +1,4 @@
 {
-	"python.defaultInterpreterPath": "C:\\Users\\miran\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe"
+	"python.defaultInterpreterPath": "C:\\Users\\miran\\Python\\Python311\\python.exe",
+	"python-envs.defaultEnvManager": "ms-python.python:system"
 }

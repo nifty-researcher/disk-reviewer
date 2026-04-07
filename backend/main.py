@@ -1,6 +1,8 @@
 import asyncio
+import datetime
 import json
 import os
+import shutil
 import stat
 import uuid
 from typing import List
@@ -89,6 +91,10 @@ class AnalyzePathRequest(BaseModel):
         if not os.path.isdir(norm):
             raise ValueError(f"Not a valid directory: {v}")
         return norm
+
+
+class ApplyRecommendationsRequest(BaseModel):
+    recommendation_ids: List[str]
 
 
 class _JobCancelled(Exception):
@@ -200,11 +206,21 @@ async def _run_analyze_path_job(job: dict) -> None:
         ensure_not_canceled()
         python = analyzer.find_python_installations(progress_cb=python_progress)
         ensure_not_canceled()
-        job["phase"] = "similar"
+        job["phase"] = "similar_identify"
         similar = analyzer.find_similar_directories(job["path"], progress_cb=similar_progress)
         ensure_not_canceled()
+        job["phase"] = "similar_recommend"
+        recommendations = analyzer.recommend_directory_merges(job["path"], similar.get("groups", []))
+        job["completed_steps"] = job["total_steps"]
+        ensure_not_canceled()
 
-        job["result"] = {"python": python, "similar": similar}
+        job["result"] = {
+            "python": python,
+            "similar": {
+                "identified": similar,
+                "recommendations": recommendations,
+            },
+        }
 
     try:
         await loop.run_in_executor(None, worker)
@@ -477,8 +493,6 @@ async def delete_files(request: DeleteRequest):
 
 @app.post("/api/files/move")
 async def move_files(request: MoveRequest):
-    import shutil
-
     dest_dir = os.path.normpath(request.destination)
     os.makedirs(dest_dir, exist_ok=True)
     results = []
@@ -492,6 +506,43 @@ async def move_files(request: MoveRequest):
             results.append({"path": src, "success": False, "error": str(exc)})
 
     return {"results": results, "moved": sum(1 for r in results if r["success"])}
+
+
+@app.post("/api/analyze/path/{job_id}/apply")
+async def apply_analyze_path_recommendations(job_id: str, request: ApplyRecommendationsRequest):
+    if job_id not in _analyze_jobs:
+        raise HTTPException(status_code=404, detail="Analyze job not found")
+
+    job = _analyze_jobs[job_id]
+    if not job["completed"]:
+        raise HTTPException(status_code=409, detail="Analyze job is still running")
+    if job["canceled"]:
+        raise HTTPException(status_code=409, detail="Analyze job was canceled")
+    if job["error"]:
+        raise HTTPException(status_code=500, detail=job["error"])
+
+    similar = (job.get("result") or {}).get("similar") or {}
+    recs_data = similar.get("recommendations") or {}
+    recommendations = recs_data.get("recommendations", [])
+
+    selected = set(request.recommendation_ids)
+    accepted_recommendations = [
+        rec for rec in recommendations if rec.get("id") in selected and rec.get("action") == "merge"
+    ]
+
+    if not accepted_recommendations:
+        return {
+            "applied": 0,
+            "message": "No merge recommendations selected.",
+            "restore_readme": "",
+            "manifest_path": "",
+            "recommendation_results": [],
+        }
+
+    try:
+        return _apply_merge_recommendations(job["path"], accepted_recommendations)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to apply recommendations: {exc}")
 
 
 def _require_session(scan_id: str) -> Scanner:
@@ -551,3 +602,173 @@ def _looks_system_adjacent(abs_path: str) -> bool:
         or "\\program files\\" in lowered
         or "\\programdata\\" in lowered
     )
+
+
+def _apply_merge_recommendations(base_path: str, recommendations: list[dict]) -> dict:
+    base_abs = os.path.normcase(os.path.abspath(base_path))
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    restore_dir = os.path.join(base_path, ".diskreviewer_restore", f"merge-{stamp}")
+    os.makedirs(restore_dir, exist_ok=True)
+
+    operations: list[dict] = []
+    recommendation_results: list[dict] = []
+
+    for rec in recommendations:
+        target = os.path.normpath(rec.get("target_path", ""))
+        sources = [os.path.normpath(p) for p in rec.get("source_paths", [])]
+        rec_id = rec.get("id", "")
+
+        if not target or not _is_path_under(os.path.normcase(os.path.abspath(target)), base_abs):
+            recommendation_results.append(
+                {
+                    "id": rec_id,
+                    "success": False,
+                    "error": "Target path is outside the analyzed base path.",
+                    "moved_files": 0,
+                }
+            )
+            continue
+
+        os.makedirs(target, exist_ok=True)
+        moved_files = 0
+        skipped_files = 0
+
+        for src in sources:
+            src_abs = os.path.normcase(os.path.abspath(src))
+            if not _is_path_under(src_abs, base_abs) or not os.path.isdir(src):
+                skipped_files += 1
+                continue
+            if _is_nested_path(src, target) or _is_nested_path(target, src):
+                skipped_files += 1
+                continue
+
+            for root, _, files in os.walk(src):
+                rel_root = os.path.relpath(root, src)
+                for fname in files:
+                    src_file = os.path.join(root, fname)
+                    rel_file = fname if rel_root == "." else os.path.join(rel_root, fname)
+                    dst_file = os.path.join(target, rel_file)
+
+                    if os.path.exists(dst_file):
+                        dst_file = _collision_destination(target, src, rel_file)
+
+                    os.makedirs(os.path.dirname(dst_file), exist_ok=True)
+                    shutil.move(src_file, dst_file)
+                    operations.append(
+                        {
+                            "recommendation_id": rec_id,
+                            "from": src_file,
+                            "to": dst_file,
+                        }
+                    )
+                    moved_files += 1
+
+            _remove_empty_directories(src)
+
+        recommendation_results.append(
+            {
+                "id": rec_id,
+                "name": rec.get("name", ""),
+                "target_path": target,
+                "source_paths": sources,
+                "success": True,
+                "moved_files": moved_files,
+                "skipped_paths": skipped_files,
+            }
+        )
+
+    manifest_path = os.path.join(restore_dir, "manifest.json")
+    readme_path = os.path.join(restore_dir, "README_RESTORE.txt")
+
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "created_at": datetime.datetime.now().isoformat(),
+                "base_path": base_path,
+                "recommendation_results": recommendation_results,
+                "operations": operations,
+            },
+            fh,
+            indent=2,
+        )
+
+    with open(readme_path, "w", encoding="utf-8") as fh:
+        fh.write(_build_restore_readme(base_path, manifest_path, operations))
+
+    return {
+        "applied": sum(1 for r in recommendation_results if r.get("success")),
+        "restore_readme": readme_path,
+        "manifest_path": manifest_path,
+        "recommendation_results": recommendation_results,
+    }
+
+
+def _is_nested_path(path_a: str, path_b: str) -> bool:
+    a = os.path.normcase(os.path.abspath(path_a))
+    b = os.path.normcase(os.path.abspath(path_b))
+    try:
+        return os.path.commonpath([a, b]) == a
+    except ValueError:
+        return False
+
+
+def _collision_destination(target: str, source_root: str, rel_file: str) -> str:
+    source_tag = os.path.basename(source_root).replace(" ", "_") or "source"
+    conflict_base = os.path.join(target, "__merge_conflicts__", source_tag)
+    dst = os.path.join(conflict_base, rel_file)
+
+    if not os.path.exists(dst):
+        return dst
+
+    name, ext = os.path.splitext(dst)
+    counter = 1
+    while True:
+        candidate = f"{name}.{counter}{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+        counter += 1
+
+
+def _remove_empty_directories(path: str) -> None:
+    if not os.path.isdir(path):
+        return
+    for root, dirs, _ in os.walk(path, topdown=False):
+        for d in dirs:
+            subdir = os.path.join(root, d)
+            try:
+                os.rmdir(subdir)
+            except OSError:
+                pass
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def _build_restore_readme(base_path: str, manifest_path: str, operations: list[dict]) -> str:
+    lines = [
+        "DiskReviewer Restore Instructions",
+        "=" * 32,
+        "",
+        f"Analyzed base path: {base_path}",
+        f"Manifest: {manifest_path}",
+        "",
+        "To undo merges, use this PowerShell script pattern:",
+        "",
+        "$manifest = Get-Content -Raw -LiteralPath '<manifest_path_here>' | ConvertFrom-Json",
+        "foreach ($op in $manifest.operations) {",
+        "  $sourceDir = Split-Path -Parent $op.from",
+        "  New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null",
+        "  Move-Item -LiteralPath $op.to -Destination $op.from -Force",
+        "}",
+        "",
+        "Executed operations:",
+    ]
+
+    if not operations:
+        lines.append("- No files were moved.")
+    else:
+        for op in operations:
+            lines.append(f"- {op['to']} -> {op['from']}")
+
+    return "\n".join(lines) + "\n"

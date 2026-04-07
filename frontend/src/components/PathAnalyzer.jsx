@@ -12,12 +12,18 @@ export default function PathAnalyzer({ scanPath }) {
 	const [section, setSection] = useState("python");
 	const [pythonData, setPythonData] = useState(null);
 	const [similarData, setSimilarData] = useState(null);
+	const [recommendationData, setRecommendationData] = useState(null);
 	const [loading, setLoading] = useState(false);
 	const [jobId, setJobId] = useState(null);
+	const [resultJobId, setResultJobId] = useState(null);
 	const [canceling, setCanceling] = useState(false);
 	const [progress, setProgress] = useState(null);
 	const [error, setError] = useState(null);
 	const [notice, setNotice] = useState("");
+	const [selectedRecommendations, setSelectedRecommendations] = useState({});
+	const [applyLoading, setApplyLoading] = useState(false);
+	const [applyError, setApplyError] = useState("");
+	const [applyResult, setApplyResult] = useState(null);
 	const esRef = useRef(null);
 
 	useEffect(() => {
@@ -32,7 +38,12 @@ export default function PathAnalyzer({ scanPath }) {
 		setNotice("");
 		setPythonData(null);
 		setSimilarData(null);
+		setRecommendationData(null);
 		setJobId(null);
+		setResultJobId(null);
+		setSelectedRecommendations({});
+		setApplyError("");
+		setApplyResult(null);
 		setProgress({
 			phase: "queued",
 			percent: 0,
@@ -44,6 +55,7 @@ export default function PathAnalyzer({ scanPath }) {
 			const start = await api.startAnalyzePath(scanPath);
 			const startedJobId = start.job_id;
 			setJobId(startedJobId);
+			setResultJobId(startedJobId);
 
 			const streamResult = await new Promise((resolve) => {
 				esRef.current?.close();
@@ -77,7 +89,20 @@ export default function PathAnalyzer({ scanPath }) {
 				return;
 			}
 			setPythonData(result.python);
-			setSimilarData(result.similar);
+			setSimilarData(result?.similar?.identified ?? { groups: [], total: 0 });
+			const recData = result?.similar?.recommendations ?? {
+				recommendations: [],
+				merge_count: 0,
+				do_not_merge_count: 0,
+			};
+			setRecommendationData(recData);
+			setSelectedRecommendations(
+				Object.fromEntries(
+					recData.recommendations
+						.filter((r) => r.action === "merge")
+						.map((r) => [r.id, true]),
+				),
+			);
 			setProgress({
 				phase: "done",
 				percent: 100,
@@ -90,6 +115,39 @@ export default function PathAnalyzer({ scanPath }) {
 			setJobId(null);
 			setCanceling(false);
 			setLoading(false);
+		}
+	};
+
+	const toggleRecommendation = (id) => {
+		setSelectedRecommendations((prev) => ({ ...prev, [id]: !prev[id] }));
+	};
+
+	const applyRecommendations = async () => {
+		if (!resultJobId || !recommendationData) return;
+		const selectedIds = recommendationData.recommendations
+			.filter((r) => selectedRecommendations[r.id])
+			.map((r) => r.id);
+
+		if (selectedIds.length === 0) {
+			setApplyError(
+				"Select at least one merge recommendation before applying.",
+			);
+			return;
+		}
+
+		setApplyLoading(true);
+		setApplyError("");
+		setApplyResult(null);
+		try {
+			const result = await api.applyAnalyzePathRecommendations(
+				resultJobId,
+				selectedIds,
+			);
+			setApplyResult(result);
+		} catch (err) {
+			setApplyError(err.message);
+		} finally {
+			setApplyLoading(false);
 		}
 	};
 
@@ -115,9 +173,11 @@ export default function PathAnalyzer({ scanPath }) {
 		const phaseLabel =
 			phase === "python"
 				? "Analyzing Python installations..."
-				: phase === "similar"
-					? "Analyzing similar directories..."
-					: "Preparing analysis...";
+				: phase === "similar_identify"
+					? "Stage 1/3: Identifying similar directories..."
+					: phase === "similar_recommend"
+						? "Stage 3/3: Building merge recommendations..."
+						: "Preparing analysis...";
 
 		return (
 			<div className="max-w-2xl mx-auto py-10">
@@ -176,7 +236,10 @@ export default function PathAnalyzer({ scanPath }) {
 			<div className="mb-6 bg-yellow-950/40 border border-yellow-700/60 rounded-xl p-4 flex gap-3 text-yellow-300 text-sm">
 				<span className="mt-0.5 text-lg leading-none">⚠️</span>
 				<span>
-					<strong>Warning!</strong> Reviewer currently relies on filenames at the end of path. Some files may be critical for applications to function. Path analysis automatically makes changes to directories. Use this version with caution.
+					<strong>Warning!</strong> Reviewer currently relies on filenames at
+					the end of path. Some files may be critical for applications to
+					function. Path analysis automatically makes changes to directories.
+					Use this version with caution.
 				</span>
 			</div>
 
@@ -317,6 +380,130 @@ export default function PathAnalyzer({ scanPath }) {
 									</div>
 								))}
 							</div>
+
+							{recommendationData && (
+								<div className="mt-6">
+									<div className="text-sm text-slate-300 font-semibold mb-2">
+										Stage 3: Merge recommendations
+									</div>
+									<div className="text-xs text-slate-500 mb-3">
+										Recommended merges: {recommendationData.merge_count} · Do
+										not merge: {recommendationData.do_not_merge_count}
+									</div>
+
+									<div className="space-y-2">
+										{recommendationData.recommendations.map((rec) => (
+											<div
+												key={rec.id}
+												className="bg-slate-900 border border-slate-800 rounded-xl p-4"
+											>
+												<div className="flex items-start justify-between gap-3">
+													<div>
+														<div className="text-sm text-slate-200 font-medium font-mono">
+															{rec.name}
+														</div>
+														<div className="text-xs mt-1 text-slate-400">
+															Action:{" "}
+															<span
+																className={
+																	rec.action === "merge"
+																		? "text-emerald-400"
+																		: "text-rose-400"
+																}
+															>
+																{rec.action === "merge"
+																	? "Merge"
+																	: "Do not merge"}
+															</span>{" "}
+															· Confidence: {rec.confidence}
+														</div>
+													</div>
+													{rec.action === "merge" && (
+														<label className="flex items-center gap-2 text-xs text-slate-300">
+															<input
+																type="checkbox"
+																checked={!!selectedRecommendations[rec.id]}
+																onChange={() => toggleRecommendation(rec.id)}
+																className="accent-blue-500"
+															/>
+															Accept
+														</label>
+													)}
+												</div>
+
+												<div className="mt-2 text-xs text-slate-400">
+													<div className="mb-1">
+														Target:{" "}
+														<span className="font-mono text-slate-300">
+															{rec.target_path}
+														</span>
+													</div>
+													<div className="mb-1">Sources:</div>
+													<div className="space-y-0.5">
+														{rec.source_paths.map((p) => (
+															<div
+																key={p}
+																className="font-mono text-[11px] text-slate-500 truncate"
+																title={p}
+															>
+																{p}
+															</div>
+														))}
+													</div>
+												</div>
+
+												{rec.risk_flags?.length > 0 && (
+													<div className="mt-2 text-xs text-amber-300 bg-amber-950/30 border border-amber-900/50 rounded p-2">
+														{rec.risk_flags.map((r) => (
+															<div key={r}>• {r}</div>
+														))}
+													</div>
+												)}
+
+												<div className="mt-2 text-xs text-slate-500">
+													{rec.reasons?.map((reason) => (
+														<div key={reason}>• {reason}</div>
+													))}
+												</div>
+											</div>
+										))}
+									</div>
+
+									<div className="mt-4 flex items-center gap-3">
+										<button
+											onClick={applyRecommendations}
+											disabled={applyLoading}
+											className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg disabled:opacity-60"
+										>
+											{applyLoading
+												? "Applying..."
+												: "Apply accepted recommendations"}
+										</button>
+										<div className="text-xs text-slate-500">
+											Stage 4: Apply accepted merges · Stage 5: Generate restore
+											instructions
+										</div>
+									</div>
+
+									{applyError && (
+										<div className="mt-3 text-sm text-red-400">
+											{applyError}
+										</div>
+									)}
+
+									{applyResult && (
+										<div className="mt-3 bg-emerald-950/30 border border-emerald-900/40 rounded-lg p-3 text-sm text-emerald-300">
+											<div>Applied merges: {applyResult.applied}</div>
+											<div className="text-xs text-emerald-400 mt-1 font-mono break-all">
+												Restore guide: {applyResult.restore_readme}
+											</div>
+											<div className="text-xs text-emerald-400 mt-1 font-mono break-all">
+												Manifest: {applyResult.manifest_path}
+											</div>
+										</div>
+									)}
+								</div>
+							)}
 						</>
 					)}
 				</div>

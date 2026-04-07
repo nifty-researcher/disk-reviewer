@@ -39,6 +39,8 @@ export const api = {
     new EventSource(`${BASE}/api/analyze/path/${jobId}/progress`),
   getAnalyzePathResult: (jobId) => get(`/api/analyze/path/${jobId}/result`),
   cancelAnalyzePathJob: (jobId) => post(`/api/analyze/path/${jobId}/cancel`, {}),
+  applyAnalyzePathRecommendations: (jobId, recommendationIds) =>
+    post(`/api/analyze/path/${jobId}/apply`, { recommendation_ids: recommendationIds }),
 
   deleteFiles: (files, useTrash = true) =>
     post('/api/files/delete', { files, use_trash: useTrash }),

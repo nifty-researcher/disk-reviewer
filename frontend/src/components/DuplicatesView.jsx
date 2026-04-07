@@ -290,6 +290,14 @@ export default function DuplicatesView({
 
 	return (
 		<div>
+			{/* Warning box */}
+			<div className="mb-6 bg-yellow-950/40 border border-yellow-700/60 rounded-xl p-4 flex gap-3 text-yellow-300 text-sm">
+				<span className="mt-0.5 text-lg leading-none">⚠️</span>
+				<span>
+					<strong>Warning!</strong> Reviewer currently relies on filenames at the end of path. Some files may be critical for applications to function. Path analysis automatically makes changes to directories. Use this version with caution.
+				</span>
+			</div>
+
 			<div className="flex flex-col md:flex-row md:items-center gap-3 mb-4">
 				<input
 					type="text"

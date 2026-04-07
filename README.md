@@ -12,6 +12,8 @@ A local web app that scans your disk for duplicate files, large files, and redun
 | **Safe Deletion**      | Sends files to the Recycle Bin (via `send2trash`) so you can restore them if needed.  |
 | **Real-time Progress** | Live progress bar via Server-Sent Events while scanning.                              |
 
+> ⚠️ **Warning!** Reviewer currently relies on filenames at the end of path. Some files may be critical for applications to function. Path analysis automatically makes changes to directories. Use this version with caution.
+
 ## Quick Start
 
 ### Prerequisites
